@@ -1,3 +1,8 @@
+import os
+
+os.environ.pop("PROJ_LIB", None)
+os.environ.pop("PROJ_DATA", None)
+
 import dask.array as da
 import numpy as np
 import xarray as xr
@@ -147,6 +152,11 @@ class PyProjSpatialTransformer:
         lon_da = ds["XLONG"] if "XLONG" in ds else ds["lon"]
 
         lon_da, lat_da = xr.align(lon_da, lat_da, join="exact")
+        lon_da, lat_da = xr.broadcast(lon_da, lat_da)
+
+        # Ensure chunks match perfectly for 2D map_blocks after broadcasting
+        lon_da = lon_da.chunk(ds.chunks)
+        lat_da = lat_da.chunk(ds.chunks)
 
         xy_lazy = da.map_blocks(
             self._dask_pyproj_wrapper,
@@ -162,8 +172,10 @@ class PyProjSpatialTransformer:
         y_lazy = xy_lazy[1]
         z_lazy = ds["Z"].data * vertical_exaggeration if "Z" in ds else da.zeros_like(x_lazy)
 
+        z_dims = ds["Z"].dims if "Z" in ds else ["south_north", "west_east"]
+
         return ds.assign_coords(
             x_render=(["south_north", "west_east"], x_lazy),
             y_render=(["south_north", "west_east"], y_lazy),
-            z_render=(["bottom_top", "south_north", "west_east"], z_lazy),
+            z_render=(z_dims, z_lazy),
         )
