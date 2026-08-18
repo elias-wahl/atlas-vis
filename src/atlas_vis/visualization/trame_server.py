@@ -1,4 +1,11 @@
 import logging
+import os
+import sys
+
+# Prevent PyProj from picking up conflicting cluster-wide PROJ databases (e.g. Levante)
+os.environ.pop("PROJ_LIB", None)
+os.environ.pop("PROJ_DATA", None)
+
 from typing import Any
 
 import pyvista as pv
@@ -12,7 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 class TrameStreamingServer:
-    def __init__(self, port: int = 8080, api_url: str = "http://127.0.0.1:8000", rendering_mode: str = "local", debug: bool = False) -> None:
+    def __init__(
+        self,
+        port: int = 8080,
+        api_url: str = "http://127.0.0.1:8000",
+        rendering_mode: str = "local",
+        debug: bool = False,
+    ) -> None:
         self.server = get_server()
         self.rendering_mode = rendering_mode
         self.debug = debug
@@ -25,20 +38,20 @@ class TrameStreamingServer:
 
         # PyVista plot state
         self.plotter = pv.Plotter(off_screen=True)
-        self.plotter.set_background("white")
-        
+        self.plotter.set_background("#E0F7FA")  # Very light blue
+
         # Add a simple light source in the south
         sun = pv.Light(position=(0, -10000, 10000), focal_point=(0, 0, 0), light_type="scene light")
         sun.positional = False
         sun.intensity = 1.0
         self.plotter.add_light(sun)
-        
+
         # Enable terrain style natively on the python side as well
         try:
             self.plotter.enable_terrain_style()
         except Exception:
             pass
-        
+
         self._camera_initialized = False
 
         # Core UI state models
@@ -71,43 +84,44 @@ class TrameStreamingServer:
 
     def _move_camera(self, direction: str) -> None:
         import numpy as np
+
         cam = self.plotter.camera
-        
+
         pos = np.array(cam.position)
         foc = np.array(cam.focal_point)
         up = np.array(cam.up)
-        
+
         view_vec = foc - pos
         distance = np.linalg.norm(view_vec)
         if distance == 0:
             return
-            
+
         view_vec = view_vec / distance
         right_vec = np.cross(view_vec, up)
         right_vec_norm = np.linalg.norm(right_vec)
         if right_vec_norm != 0:
             right_vec = right_vec / right_vec_norm
-            
+
         # Move step size relative to the zoom distance (5% per keypress)
         step = distance * 0.05
-        
-        if direction in ['w', 'W', 'ArrowUp']:
+
+        if direction in ["w", "W", "ArrowUp"]:
             move_vec = view_vec * step
-        elif direction in ['s', 'S', 'ArrowDown']:
+        elif direction in ["s", "S", "ArrowDown"]:
             move_vec = -view_vec * step
-        elif direction in ['a', 'A', 'ArrowLeft']:
+        elif direction in ["a", "A", "ArrowLeft"]:
             move_vec = -right_vec * step
-        elif direction in ['d', 'D', 'ArrowRight']:
+        elif direction in ["d", "D", "ArrowRight"]:
             move_vec = right_vec * step
         else:
             return
-            
+
         # Auto-level the horizon on every move
         cam.up = (0, 0, 1)
         cam.position = tuple(pos + move_vec)
         cam.focal_point = tuple(foc + move_vec)
         self.server.controller.view_update()
-        if hasattr(self.server.controller, 'view_push_camera'):
+        if hasattr(self.server.controller, "view_push_camera"):
             self.server.controller.view_push_camera()
 
     def _fix_roll(self) -> None:
@@ -115,7 +129,7 @@ class TrameStreamingServer:
         cam = self.plotter.camera
         cam.up = (0, 0, 1)
         self.server.controller.view_update()
-        if hasattr(self.server.controller, 'view_push_camera'):
+        if hasattr(self.server.controller, "view_push_camera"):
             self.server.controller.view_push_camera()
 
     def _fetch_directory_node(self, target_path: str | None = None) -> None:
@@ -262,7 +276,7 @@ class TrameStreamingServer:
                     logger.debug(f"Metadata response: {res.status_code} - {data}")
                 if res.status_code == 200 and data.get("status") == "success":
                     fields = data.get("variables", [])
-                    
+
                     # Synthesize wind vector if components exist
                     has_speed = any(f.get("name") == "wind_speed" for f in fields)
                     has_dir = any(f.get("name") == "wind_direction" for f in fields)
@@ -270,7 +284,7 @@ class TrameStreamingServer:
                         # Remove the separate components and replace with unified 'wind'
                         fields = [f for f in fields if f.get("name") not in ("wind_speed", "wind_direction")]
                         fields.append({"name": "wind", "type": "vector"})
-                        
+
                     state.fields = fields
                     if selected_file in errors:
                         del errors[selected_file]
@@ -324,14 +338,15 @@ class TrameStreamingServer:
             return
 
         try:
+            import metpy.calc as mpcalc
             import numpy as np
             import rioxarray
-            from pyproj import Transformer
-            from atlas_vis.core.config import ConfigurationManager
-            from atlas_vis.parsers.tif import TifParser
-            from atlas_vis.parsers.pandas import GeoSphere
-            import metpy.calc as mpcalc
             from metpy.units import units
+            from pyproj import Transformer
+
+            from atlas_vis.core.config import ConfigurationManager
+            from atlas_vis.parsers.pandas import GeoSphere
+            from atlas_vis.parsers.tif import TifParser
 
             config = ConfigurationManager()._state
             center_lon = config.domain_center_lon
@@ -342,7 +357,7 @@ class TrameStreamingServer:
             # Attempt to find base topography if the selected file is a station
             is_station = selected_file.endswith(".dat") or selected_file.endswith(".csv")
             topo_file = None
-        
+
             if is_station:
                 for f in state.files:
                     if f["id"].endswith(".tif"):
@@ -359,21 +374,55 @@ class TrameStreamingServer:
             if topo_file:
                 parser = TifParser()
                 topo_ds = parser.load_dataset(topo_file)
-            
-                if topo_ds is not None and hasattr(topo_ds, "rio") and topo_ds.rio.crs is not None:
-                    transformer = Transformer.from_crs("EPSG:4326", topo_ds.rio.crs, always_xy=True)
-                    cx, cy = transformer.transform(center_lon, center_lat)
 
+                if topo_ds is not None and hasattr(topo_ds, "rio") and topo_ds.rio.crs is not None:
                     half_x = size_x / 2.0
                     half_y = size_y / 2.0
 
-                    topo_ds = topo_ds.rio.clip_box(
-                        minx=cx - half_x,
-                        miny=cy - half_y,
-                        maxx=cx + half_x,
-                        maxy=cy + half_y,
-                    )
-                
+                    native_x = getattr(config, "domain_center_native_x", None)
+                    native_y = getattr(config, "domain_center_native_y", None)
+
+                    try:
+                        if native_x is not None and native_y is not None:
+                            cx = float(native_x)
+                            cy = float(native_y)
+                            print(f"Bypassing PyProj. Using explicit native config center: ({cx}, {cy})")
+                        else:
+                            # Try to get a clean EPSG code first, fallback to the WKT string
+                            target_crs = topo_ds.rio.crs.to_epsg()
+                            if target_crs:
+                                target_crs = f"EPSG:{target_crs}"
+                            else:
+                                target_crs = topo_ds.rio.crs.to_string()
+
+                            transformer = Transformer.from_crs("EPSG:4326", target_crs, always_xy=True)
+                            cx, cy = transformer.transform(center_lon, center_lat)
+
+                        topo_ds = topo_ds.rio.clip_box(
+                            minx=cx - half_x,
+                            miny=cy - half_y,
+                            maxx=cx + half_x,
+                            maxy=cy + half_y,
+                        )
+                        print(f"Successfully clipped topography. Center: ({cx}, {cy})")
+                    except Exception as e:
+                        print(f"Warning: Failed to project coordinates. Falling back to geometric center. {e}")
+                        # PyProj is broken. We CANNOT load the entire unclipped TIFF because it will crash WebGL.
+                        # Instead, calculate the dataset's native center and clip a bounding box directly around it.
+                        try:
+                            cx = float(topo_ds[topo_ds.rio.x_dim].mean())
+                            cy = float(topo_ds[topo_ds.rio.y_dim].mean())
+
+                            topo_ds = topo_ds.rio.clip_box(
+                                minx=cx - half_x,
+                                miny=cy - half_y,
+                                maxx=cx + half_x,
+                                maxy=cy + half_y,
+                            )
+                            print(f"Successfully applied mathematical fallback clip at native center: ({cx}, {cy})")
+                        except Exception as e2:
+                            print(f"Mathematical fallback clip also failed: {e2}")
+
                     # Render the topography mesh if it's either the selected file, or a base for the station
                     # Only use the first active field for the topology mesh if we're rendering topography directly
                     if not is_station:
@@ -383,14 +432,14 @@ class TrameStreamingServer:
                         topo_fields = []
                         if "height" in topo_ds.data_vars:
                             topo_fields = [{"name": "height", "visible": True, "stride_x": 4, "stride_y": 4}]
-                
+
                     for field in topo_fields:
                         if not field.get("visible", True):
                             continue
                         clean_name = field["name"].strip("[]")
                         if clean_name not in topo_ds.data_vars:
                             continue
-                        
+
                         stride_x = int(field.get("stride_x", 4))
                         stride_y = int(field.get("stride_y", 4))
 
@@ -420,8 +469,21 @@ class TrameStreamingServer:
                                     raise ValueError(f"CRITICAL Shape mismatch: xx={xx.shape}, z={z.shape}")
 
                             import pyvista as pv
+
                             topo_grid = pv.StructuredGrid(xx, yy, z)
-                            self.plotter.add_mesh(topo_grid, color="white", show_edges=True)
+
+                            # Use ray-traced shadows instead of grid lines for topography detail
+                            self.plotter.enable_shadows()
+                            self.plotter.add_mesh(
+                                topo_grid,
+                                scalars=topo_grid.points[:, 2],
+                                cmap="terrain",
+                                show_edges=False,
+                                smooth_shading=True,
+                                pbr=True,
+                                metallic=0.0,
+                                roughness=0.9,
+                            )
                             break
 
             if is_station:
@@ -430,24 +492,25 @@ class TrameStreamingServer:
                 if ds is not None:
                     # Apply time aggregation
                     ds = ds.mean(dim="time", skipna=True)
-                
+
                     # Get local coordinates
                     s_lat = ds.attrs.get("Latitude", center_lat)
                     s_lon = ds.attrs.get("Longitude", center_lon)
                     s_elev = ds.attrs.get("Elevation_m", 0.0)
-                
+
                     if transformer:
                         s_cx, s_cy = transformer.transform(s_lon, s_lat)
                         s_x = s_cx - cx
                         s_y = s_cy - cy
                     else:
                         s_x, s_y = 0.0, 0.0
-                
+
                     # Find topography height
                     topo_h = 0.0
                     if topo_grid is not None:
                         # PyVista probe to find Z
                         import pyvista as pv
+
                         probe_point = pv.PolyData(np.array([[s_x, s_y, 0.0]]))
                         # Project ray downwards and upwards
                         start = np.array([s_x, s_y, 10000.0])
@@ -461,22 +524,23 @@ class TrameStreamingServer:
                     else:
                         # If no topo, use 0.0 so absolute height evaluates to normal height of station
                         topo_h = 0.0
-                
+
                     import xarray as xr
+
                     ds["topography_height"] = xr.DataArray(topo_h)
                     ds["Elevation_m"] = xr.DataArray(s_elev)
-                
+
                     from atlas_vis.physics.registry import HierarchicalPhysicsRegistry
+
                     reg = HierarchicalPhysicsRegistry()
-                
+
                     deps, func = reg.get_best_equation("absolute_height", "global")
                     abs_h = func(ds, *deps)
-                
+
                     # Combine winds
                     if "wind_speed" in ds.data_vars and "wind_direction" in ds.data_vars:
                         u, v = mpcalc.wind_components(
-                            ds["wind_speed"].values * units("m/s"),
-                            ds["wind_direction"].values * units.deg
+                            ds["wind_speed"].values * units("m/s"), ds["wind_direction"].values * units.deg
                         )
                         u_val = float(np.squeeze(u.magnitude))
                         v_val = float(np.squeeze(v.magnitude))
@@ -485,26 +549,28 @@ class TrameStreamingServer:
 
                     # Render active fields
                     station_loc = np.array([s_x, s_y, float(abs_h.values)])
-                
+
                     import pyvista as pv
+
                     for field in active_fields:
                         if not field.get("visible", True):
                             continue
-                    
+
                         name = field["name"].strip("[]")
                         if name == "wind" and "wind" in ds.data_vars:
                             wv = ds["wind"].values
                             direction = wv / (np.linalg.norm(wv) + 1e-9)
                             # Create arrow
-                            arrow = pv.Arrow(start=station_loc, direction=direction, scale=np.linalg.norm(wv)*10)
+                            arrow = pv.Arrow(start=station_loc, direction=direction, scale=np.linalg.norm(wv) * 10)
                             self.plotter.add_mesh(arrow, color="red")
                         elif name in ds.data_vars:
                             val = float(np.squeeze(ds[name].values))
                             sphere = pv.Sphere(radius=50, center=station_loc)
-                            self.plotter.add_mesh(sphere, color="blue") # We could map color to value later
-                        
+                            self.plotter.add_mesh(sphere, color="blue")  # We could map color to value later
+
         except Exception as e:
             import logging
+
             logger = logging.getLogger(__name__)
             logger.error(f"Render pipeline failed: {e}", exc_info=True)
 
@@ -515,7 +581,7 @@ class TrameStreamingServer:
             self._camera_initialized = True
 
         self.server.controller.view_update()
-        if hasattr(self.server.controller, 'view_push_camera'):
+        if hasattr(self.server.controller, "view_push_camera"):
             self.server.controller.view_push_camera()
 
     def _setup_ui(self) -> None:
@@ -615,19 +681,22 @@ class TrameStreamingServer:
                                     variant="flat",
                                     click="folder_dialog = true",
                                     classes="position-absolute",
-                                    style="top: 8px; right: 8px; z-index: 10;"
+                                    style="top: 8px; right: 8px; z-index: 10;",
                                 )
-                                with vuetify3.VList(classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 position-relative pa-1", density="compact"):
+                                with vuetify3.VList(
+                                    classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 position-relative pa-1",
+                                    density="compact",
+                                ):
                                     html.Div(
                                         "WORKSPACES",
-                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 2rem; font-weight: bold; pointer-events: none; white-space: nowrap; letter-spacing: 2px;"
+                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 2rem; font-weight: bold; pointer-events: none; white-space: nowrap; letter-spacing: 2px;",
                                     )
                                     with vuetify3.VListItem(
                                         v_for="(fld, i) in folders",
                                         key="fld",
                                         density="compact",
                                         classes="bg-white rounded-lg mb-1 elevation-1 text-black",
-                                        style="min-height: 24px;"
+                                        style="min-height: 24px;",
                                     ):
                                         vuetify3.VListItemTitle("{{ fld.split(/[\\\\/]/).pop() }}")
                                         vuetify3.VTooltip(
@@ -651,10 +720,13 @@ class TrameStreamingServer:
 
                             # Column 2: Extracted Files (Aggregated)
                             with vuetify3.VCol(cols="3", classes="d-flex flex-column h-100"):
-                                with vuetify3.VList(classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 position-relative pa-1", density="compact"):
+                                with vuetify3.VList(
+                                    classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 position-relative pa-1",
+                                    density="compact",
+                                ):
                                     html.Div(
                                         "TARGET DATASETS",
-                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 2rem; font-weight: bold; pointer-events: none; white-space: nowrap; letter-spacing: 2px;"
+                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 2rem; font-weight: bold; pointer-events: none; white-space: nowrap; letter-spacing: 2px;",
                                     )
                                     vuetify3.VListItem(
                                         v_for="(item, i) in files",
@@ -667,16 +739,17 @@ class TrameStreamingServer:
                                             "(file_errors && file_errors[item.id]) ? 'text-red-darken-2' : (item.type === 'station' ? 'text-cyan-darken-3' : (item.type === 'raster' ? 'text-green-darken-3' : 'text-grey-darken-3'))]",
                                         ),
                                         density="compact",
-                                        style="min-height: 24px;"
+                                        style="min-height: 24px;",
                                     )
                             # Column 3: Fields Manifestation (Double Click Action)
                             with vuetify3.VCol(cols="2", classes="d-flex flex-column h-100"):
                                 with vuetify3.VList(
-                                    classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 text-caption position-relative pa-1", density="compact"
+                                    classes="border rounded overflow-y-auto flex-grow-1 bg-blue-darken-3 text-caption position-relative pa-1",
+                                    density="compact",
                                 ):
                                     html.Div(
                                         "AVAILABLE FIELDS",
-                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 1.5rem; font-weight: bold; pointer-events: none; text-align: center; line-height: 1.2; letter-spacing: 2px;"
+                                        style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0.15; font-size: 1.5rem; font-weight: bold; pointer-events: none; text-align: center; line-height: 1.2; letter-spacing: 2px;",
                                     )
                                     with html.Div(
                                         v_if="file_errors && file_errors[selected_file]",
@@ -694,10 +767,12 @@ class TrameStreamingServer:
                                             self.add_active_field,
                                             "['[' + fld.name + ']']",
                                         ),
-                                        classes=("['bg-white', 'rounded-lg', 'mb-1', 'elevation-1', fld.mapped ? 'text-black' : 'text-red-darken-2']",),
+                                        classes=(
+                                            "['bg-white', 'rounded-lg', 'mb-1', 'elevation-1', fld.mapped ? 'text-black' : 'text-red-darken-2']",
+                                        ),
                                         density="compact",
                                         prepend_icon="mdi-variable",
-                                        style="min-height: 24px;"
+                                        style="min-height: 24px;",
                                     )
 
                             # Column 4: Staged Parameter Blocks
@@ -743,7 +818,7 @@ class TrameStreamingServer:
                                                     with vuetify3.VCard(classes="pa-3", min_width="250px"):
                                                         html.Div(
                                                             "{{ selected_file ? selected_file.split(/[\\\\/]/).slice(-2, -1)[0] : '' }}",
-                                                            classes="text-caption text-grey font-weight-bold mb-2 text-uppercase border-b pb-1"
+                                                            classes="text-caption text-grey font-weight-bold mb-2 text-uppercase border-b pb-1",
                                                         )
                                                         vuetify3.VCardSubtitle("Stride Distance")
                                                         vuetify3.VSlider(
@@ -797,7 +872,7 @@ class TrameStreamingServer:
                         classes="flex-grow-1 w-100 position-relative bg-white",
                         tabindex="0",
                         keydown=(self._move_camera, "[$event.key]"),
-                        mouseup=self._fix_roll
+                        mouseup=self._fix_roll,
                     ):
                         html_view = vtk_widgets.VtkRemoteLocalView(
                             self.plotter.render_window,
