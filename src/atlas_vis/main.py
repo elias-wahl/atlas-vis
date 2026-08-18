@@ -5,6 +5,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+# Increase open file limits to prevent OSError: [Errno 24] Too many open files on HPC clusters
+try:
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < hard:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+except Exception:
+    pass
+
 import typer
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -63,10 +73,44 @@ def run_api():
 def run_ui(headless: bool = False, remote_render: bool = False, debug: bool = False):
     """Run the UI server - moved to module level for Windows multiprocessing compatibility."""
     if headless:
-        import pyvista as pv
+        import os
+        import subprocess
+        import time
+
         try:
-            pv.start_xvfb()
-            print("Xvfb started successfully for headless rendering.")
+            # PyVista >=0.40 removed start_xvfb. We spawn it manually.
+            print("Starting local Xvfb for headless rendering...")
+            import shutil
+            import sys
+
+            xvfb_cmd = "Xvfb"
+            # If Xvfb isn't in PATH natively, check if the user used the cos7 conda sysroot cheat code
+            if not shutil.which("Xvfb"):
+                sysroot_xvfb = os.path.join(sys.prefix, "x86_64-conda-linux-gnu", "sysroot", "usr", "bin", "Xvfb")
+                if os.path.exists(sysroot_xvfb):
+                    xvfb_cmd = sysroot_xvfb
+
+            subprocess.Popen(
+                [
+                    xvfb_cmd,
+                    ":99",
+                    "-screen",
+                    "0",
+                    "1024x768x24",
+                    "-nolisten",
+                    "tcp",
+                    "-ac",
+                    "+extension",
+                    "GLX",
+                    "+render",
+                    "-noreset",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            os.environ["DISPLAY"] = ":99"
+            time.sleep(1)  # Give Xvfb a moment to boot
+            print("Xvfb started successfully.")
         except Exception as e:
             print(f"Warning: Could not start Xvfb. Headless rendering might fail: {e}")
 
@@ -236,12 +280,12 @@ def get_metadata(filepath: str) -> dict[str, Any]:
 
 @cli_app.command()
 def start(
-    host: str = "0.0.0.0", 
-    api_port: int = 8000, 
+    host: str = "0.0.0.0",
+    api_port: int = 8000,
     ui_port: int = 8080,
     headless: bool = False,
     remote_render: bool = False,
-    debug: bool = False
+    debug: bool = False,
 ) -> None:
     """Start both the AtlasVis API backend and the Trame rendering frontend."""
     typer.echo(f"Starting AtlasVis API on port {api_port} and UI on port {ui_port}...")
